@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ascending to generational motion — Solana</title>
+<meta name="description" content="A Rust WebAssembly particle simulation rendered on the GPU. A figure dissolves into light and ascends, blue to violet and back, on a 9 second loop.">
+<style>
+  :root{
+    --ink:#e8ecff; --dim:rgba(200,210,255,.55); --line:rgba(160,175,255,.22);
+    --teal:#14f195; --violet:#9945ff;
+  }
+  *{box-sizing:border-box; margin:0; padding:0}
+  html,body{height:100%; background:#02030a; overflow:hidden}
+  body{font-family:ui-sans-system,system-ui,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; color:var(--ink)}
+  #stage{position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none; cursor:crosshair}
+  .hud{position:fixed; z-index:3; pointer-events:none; text-shadow:0 1px 12px rgba(0,0,0,.8)}
+  #title{top:max(20px,env(safe-area-inset-top)); left:24px; max-width:min(50vw,520px)}
+  #title h1{font-size:clamp(20px,3.4vw,38px); font-weight:650; letter-spacing:-.02em; line-height:1.05}
+  #title p{margin-top:6px; font-size:clamp(13px,1.6vw,17px); color:var(--dim); letter-spacing:.14em; text-transform:uppercase}
+  #badge{top:max(20px,env(safe-area-inset-top)); right:24px; text-align:right;
+    font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace; font-size:11px; letter-spacing:.12em; color:var(--dim); line-height:1.7}
+  #badge b{color:var(--ink); font-weight:600}
+  #badge .dot{display:inline-block; width:7px; height:7px; border-radius:50%;
+    background:linear-gradient(135deg,var(--teal),var(--violet)); margin-right:6px; vertical-align:1px}
+  #hint{left:24px; bottom:92px; font-size:12px; color:var(--dim); letter-spacing:.06em}
+  #bar{position:fixed; z-index:4; left:50%; transform:translateX(-50%);
+    bottom:max(18px,env(safe-area-inset-bottom));
+    display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:center;
+    padding:8px; border:1px solid var(--line); border-radius:999px;
+    background:rgba(6,8,24,.55); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
+    max-width:calc(100vw - 24px)}
+  #bar button{appearance:none; border:1px solid transparent; background:transparent; color:var(--ink);
+    font:inherit; font-size:13px; letter-spacing:.04em; padding:8px 14px; border-radius:999px; cursor:pointer}
+  #bar button:hover{border-color:var(--line); background:rgba(140,160,255,.10)}
+  #bar button:focus-visible{outline:2px solid var(--teal); outline-offset:2px}
+  #bar .sep{width:1px; height:20px; background:var(--line)}
+  #bar label{display:flex; align-items:center; gap:8px; font-size:12px; color:var(--dim); padding:0 6px;
+    font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+  #bar input[type=range]{width:110px; accent-color:var(--violet); cursor:pointer}
+  #fallback{position:fixed; inset:0; z-index:5; display:none; place-items:center; padding:24px; text-align:center;
+    background:radial-gradient(60% 50% at 50% 40%,#101736,#02030a); color:var(--ink); line-height:1.6}
+  @media (max-width:980px){ #badge{display:none} }
+  @media (max-width:640px){ #hint{display:none} #badge{display:none} #title{left:18px} }
+</style>
+</head>
+<body>
+<canvas id="stage" aria-label="A levitating figure dissolving into a plume of glowing particles, blue shifting to violet, above the Solana mark"></canvas>
+
+<header class="hud" id="title">
+  <h1>ascending to generational motion</h1>
+  <p>Solana</p>
+</header>
+
+<div class="hud" id="badge">
+  <div><span class="dot"></span><b>RUST → WEBASSEMBLY</b> simulation</div>
+  <div><b>GPU</b> rendering · WebGL2 point sprites + SDF scene</div>
+  <div id="stats">loading…</div>
+</div>
+
+<div class="hud" id="hint">move to bend the plume · click to burst</div>
+
+<nav id="bar" aria-label="Controls">
+  <button id="replay" type="button">↺ Replay</button>
+  <button id="pause" type="button">Pause</button>
+  <button id="palette" type="button">Colour: auto</button>
+  <span class="sep"></span>
+  <label>particles <input id="count" type="range" min="10000" max="90000" step="5000"> <span id="countVal"></span></label>
+</nav>
+
+<div id="fallback"><div>
+  <h2>This piece needs WebAssembly and WebGL2.</h2>
+  <p>The figure is simulated in Rust and drawn on your GPU.<br>Try a current Chrome, Edge, Firefox or Safari.</p>
+</div></div>
+
+<script type="module">
+const canvas = document.getElementById('stage');
+const gl = canvas.getContext('webgl2', { antialias:false, alpha:false, powerPreference:'high-performance' });
+if (!gl || typeof WebAssembly !== 'object') {
+  document.getElementById('fallback').style.display = 'grid';
+  throw new Error('WebGL2/WebAssembly unavailable');
+}
+
+/* ---------------- shaders ---------------- */
+const BG_VERT = `#version 300 es
+layout(location=0) in vec2 p; out vec2 v;
+void main(){ v=p; gl_Position=vec4(p,0.,1.); }`;
+
+const BG_FRAG = `#version 300 es
+precision highp float;
+in vec2 v; out vec4 outColor;
+uniform float uTime, uAspect, uDissolve, uPalette, uAsc;
+uniform vec2 uMouse;
+
+float hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+float noise(vec2 p){
+  vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
+  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),
+             mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);
+}
+float capsule(vec2 p, vec2 a, vec2 b, float r){
+  vec2 pa=p-a, ba=b-a;
+  float h=clamp(dot(pa,ba)/dot(ba,ba),0.,1.);
+  return length(pa-ba*h)-r;
+}
+float smin(float a,float b,float k){
+  float h=clamp(.5+.5*(b-a)/k,0.,1.);
+  return mix(b,a,h)-k*h*(1.-h);
+}
+/* Levitating figure in profile, matching the Rust emitters. */
+float figure(vec2 p){
+  p = (p - vec2(0.,-.08)) / .78;
+  p.y -= uAsc;
+  float d = length((p-vec2(.055,.355))*vec2(1.,.92)) - .064;              // head
+  d = smin(d, capsule(p, vec2(.01,.36), vec2(-.13,.16), .044), .05);     // hair fall
+  d = smin(d, capsule(p, vec2(.03,.28), vec2(-.015,.03), .066), .06);     // torso
+  d = smin(d, capsule(p, vec2(-.015,.06), vec2(-.03,-.10), .082), .06);   // hips / dress
+  d = smin(d, capsule(p, vec2(0.,-.04), vec2(.105,-.235), .044), .045);   // front thigh
+  d = smin(d, capsule(p, vec2(.105,-.235), vec2(.045,-.475), .037), .04); // front shin
+  d = smin(d, capsule(p, vec2(.045,-.475), vec2(.10,-.505), .026), .03);  // front foot
+  d = smin(d, capsule(p, vec2(-.04,-.04), vec2(-.105,-.25), .043), .045);  // back thigh
+  d = smin(d, capsule(p, vec2(-.105,-.25), vec2(-.025,-.525), .035), .04);// back shin
+  d = smin(d, capsule(p, vec2(-.025,-.525), vec2(.025,-.555), .024), .03);// back foot
+  d = smin(d, capsule(p, vec2(.02,.225), vec2(.155,.085), .036), .04);    // front arm
+  d = smin(d, capsule(p, vec2(.155,.085), vec2(.115,-.075), .028), .035); // front forearm
+  d = smin(d, capsule(p, vec2(-.02,.225), vec2(-.155,.07), .034), .04);   // back arm
+  d = smin(d, capsule(p, vec2(-.155,.07), vec2(-.20,-.095), .027), .035); // back forearm
+  return d;
+}
+float bar(vec2 p, vec2 c, float slant){
+  vec2 q = p - c;
+  q.x -= slant * q.y * 1.5;
+  vec2 d = abs(q) - vec2(.070,.018);
+  return length(max(d,0.)) + min(max(d.x,d.y),0.);
+}
+void main(){
+  vec2 p = vec2(v.x*uAspect, v.y);
+  vec3 blue = vec3(.10,.42,1.), violet = vec3(.62,.20,1.);
+  vec3 glowCol = mix(blue, violet, uPalette);
+
+  /* night sky */
+  vec3 col = mix(vec3(.004,.006,.022), vec3(.012,.016,.045), smoothstep(-1.,1.,v.y));
+  col += glowCol * .10 * exp(-length(p-vec2(.10,.55))*1.35);            // plume ambience
+  col += glowCol * .05 * exp(-length(p-uMouse)*2.2);                    // cursor halo
+
+  /* sparse stars, brighter away from the plume */
+  vec2 cell = floor(p*95.);
+  float star = step(.994, hash(cell)) * smoothstep(.20,.0,length(fract(p*95.)-.5));
+  col += vec3(.75,.85,1.) * star * max(0.,.30+.30*sin(uTime*2.+hash(cell+7.)*40.));
+
+  /* horizon mist and ground */
+  float horizon = -.58;
+  float mist = exp(-abs(p.y-horizon)*7.5) * (.55+.45*noise(vec2(p.x*2.2+uTime*.05, p.y*9.)));
+  col += vec3(.42,.48,.62) * mist * .16;
+  col = mix(col, vec3(.002,.003,.010), smoothstep(horizon,horizon-.35,p.y)*.85);
+  col += glowCol * exp(-abs(p.y-horizon)*16.) * exp(-abs(p.x)*1.6) * .10; // light spill
+
+  /* silhouette, eroding as it dissolves, rim-lit by the plume */
+  float d = figure(p);
+  float erode = (noise(p*26.+uTime*.35)-.5) * .055 * uDissolve;
+  float body = smoothstep(.006,-.006, d+erode);
+  float rim = smoothstep(.028,.0,abs(d)) * (0.35+0.65*uDissolve);
+  col = mix(col, vec3(.001,.001,.006), body*(1.-.93*uDissolve));
+  col += glowCol * rim * .42 * (1.-body*.55);
+  col += vec3(1.) * exp(-length(p-vec2(.04,.20+uAsc*.78))*6.5) * (.10+.30*uDissolve); // head core
+
+  /* Solana mark: three slanted bars, teal to violet */
+  float m = min(bar(p,vec2(0.,-.675),1.), min(bar(p,vec2(0.,-.728),-1.), bar(p,vec2(0.,-.781),1.)));
+  vec3 mark = mix(vec3(.078,.945,.584), vec3(.60,.27,1.), clamp((p.x+.10)*2.6+(p.y+.85)*1.6,0.,1.));
+  col = mix(col, mark, smoothstep(.004,-.004,m));
+  col += mark * exp(-abs(m)*55.) * .22;
+
+  /* vignette + grain */
+  col *= 1. - .38*pow(length(v*vec2(.72,1.)),2.4);
+  col += (hash(v*913.7+uTime)-.5)*.012;
+  outColor = vec4(col,1.);
+}`;
+
+const PT_VERT = `#version 300 es
+layout(location=0) in vec2 pos;
+layout(location=1) in float size;
+layout(location=2) in vec4 col;
+uniform float uAspect, uScale;
+out vec4 vCol;
+void main(){
+  gl_Position = vec4(pos.x/uAspect, pos.y, 0., 1.);
+  gl_PointSize = size * uScale;
+  vCol = col;
+}`;
+
+const PT_FRAG = `#version 300 es
+precision highp float;
+in vec4 vCol; out vec4 outColor;
+void main(){
+  vec2 q = gl_PointCoord - .5;
+  float fall = smoothstep(.5,.0,length(q));
+  outColor = vec4(vCol.rgb, vCol.a * fall * fall);
+}`;
+
+function program(vs, fs){
+  const compile = (type, src) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS))
+      throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  };
+  const p = gl.createProgram();
+  gl.attachShader(p, compile(gl.VERTEX_SHADER, vs));
+  gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS))
+    throw new Error(gl.getProgramInfoLog(p));
+  const uni = {};
+  for (let i=0;i<gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);i++){
+    const info = gl.getActiveUniform(p,i);
+    uni[info.name] = gl.getUniformLocation(p, info.name);
+  }
+  return { p, uni };
+}
+
+const bg = program(BG_VERT, BG_FRAG);
+const pt = program(PT_VERT, PT_FRAG);
+
+const quad = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+
+const STRIDE = 7;
+const vbo = gl.createBuffer();
+const vao = gl.createVertexArray();
+gl.bindVertexArray(vao);
+gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+gl.bufferData(gl.ARRAY_BUFFER, 90000*STRIDE*4, gl.DYNAMIC_DRAW);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 2, gl.FLOAT, false, STRIDE*4, 0);
+gl.enableVertexAttribArray(1);
+gl.vertexAttribPointer(1, 1, gl.FLOAT, false, STRIDE*4, 8);
+gl.enableVertexAttribArray(2);
+gl.vertexAttribPointer(2, 4, gl.FLOAT, false, STRIDE*4, 12);
+gl.bindVertexArray(null);
+
+/* ---------------- Rust simulation ---------------- */
+const { instance } = await WebAssembly.instantiateStreaming(fetch('pkg/ascension.wasm'), {});
+const sim = instance.exports;
+const mobile = matchMedia('(pointer:coarse)').matches || innerWidth < 700;
+let count = mobile ? 30000 : 55000;
+sim.init(count);
+
+const countInput = document.getElementById('count');
+const countVal = document.getElementById('countVal');
+countInput.value = count;
+countVal.textContent = (count/1000) + 'k';
+countInput.addEventListener('input', () => {
+  count = +countInput.value;
+  sim.set_count(count);
+  countVal.textContent = (count/1000) + 'k';
+});
+
+/* ---------------- interaction ---------------- */
+let mouse = { x: 99, y: 99, strength: 0, target: 0 };
+let burstAt = -10;
+function toWorld(e){
+  const r = canvas.getBoundingClientRect();
+  const aspect = r.width / r.height;
+  return { x: ((e.clientX-r.left)/r.width*2-1)*aspect,
+           y: -((e.clientY-r.top)/r.height*2-1) };
+}
+canvas.addEventListener('pointermove', e => {
+  const w = toWorld(e); mouse.x = w.x; mouse.y = w.y; mouse.target = 1;
+});
+canvas.addEventListener('pointerleave', () => mouse.target = 0);
+canvas.addEventListener('pointerdown', e => {
+  const w = toWorld(e); mouse.x = w.x; mouse.y = w.y; mouse.target = 1;
+  burstAt = simTime;
+});
+
+let paused = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let paletteLock = -1;
+const pauseBtn = document.getElementById('pause');
+const paletteBtn = document.getElementById('palette');
+function setPaused(v){ paused = v; pauseBtn.textContent = paused ? 'Play' : 'Pause'; }
+setPaused(paused);
+pauseBtn.addEventListener('click', () => setPaused(!paused));
+document.getElementById('replay').addEventListener('click', () => {
+  simTime = 0; burstAt = -10; setPaused(false);
+});
+paletteBtn.addEventListener('click', () => {
+  paletteLock = paletteLock < -0.5 ? 0 : paletteLock === 0 ? 1 : -1;
+  paletteBtn.textContent = 'Colour: ' + (paletteLock < -0.5 ? 'auto' : paletteLock === 0 ? 'blue' : 'violet');
+});
+addEventListener('keydown', e => {
+  if (e.code === 'Space'){ e.preventDefault(); setPaused(!paused); }
+  if (e.key === 'r' || e.key === 'R') document.getElementById('replay').click();
+});
+
+/* ---------------- frame loop ---------------- */
+const stats = document.getElementById('stats');
+stats.textContent = `${count.toLocaleString()} particles · Rust WASM · GPU`;
+const startT = parseFloat(new URLSearchParams(location.search).get('t'));
+let simTime = Number.isFinite(startT) ? startT : paused ? 4.5 : 0;
+if (new URLSearchParams(location.search).has('still')) setPaused(true);
+let last = performance.now(), fpsAcc = 0, fpsN = 0, fpsShown = 0;
+
+function resize(){
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  canvas.width = Math.round(innerWidth * dpr);
+  canvas.height = Math.round(innerHeight * dpr);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  return dpr;
+}
+let dpr = resize();
+addEventListener('resize', () => dpr = resize());
+
+function draw(now){
+  requestAnimationFrame(draw);
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  if (!paused) simTime += dt;
+  mouse.strength += (mouse.target - mouse.strength) * Math.min(1, dt*5);
+
+  const aspect = canvas.width / canvas.height;
+  const ptr = sim.frame(simTime, aspect, mouse.x, mouse.y, mouse.strength,
+                        simTime - burstAt, paletteLock);
+  const view = new Float32Array(sim.memory.buffer, ptr, count * STRIDE);
+
+  /* GPU scene: silhouette, mist, horizon, Solana mark */
+  gl.disable(gl.BLEND);
+  gl.useProgram(bg.p);
+  gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.uniform1f(bg.uni.uTime, simTime);
+  gl.uniform1f(bg.uni.uAspect, aspect);
+  gl.uniform1f(bg.uni.uDissolve, sim.get_dissolve());
+  gl.uniform1f(bg.uni.uPalette, sim.get_palette());
+  gl.uniform1f(bg.uni.uAsc, sim.get_ascension());
+  gl.uniform2f(bg.uni.uMouse, mouse.x, mouse.y);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+  /* GPU particles: Rust buffer straight into the vertex buffer */
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+  gl.useProgram(pt.p);
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, view);
+  gl.uniform1f(pt.uni.uAspect, aspect);
+  gl.uniform1f(pt.uni.uScale, dpr * Math.max(1, canvas.height / 900));
+  gl.drawArrays(gl.POINTS, 0, count);
+  gl.bindVertexArray(null);
+
+  fpsAcc += dt; fpsN++;
+  if (fpsAcc >= 0.5){
+    fpsShown = Math.round(fpsN / fpsAcc);
+    fpsAcc = 0; fpsN = 0;
+    const phase = (simTime % 9).toFixed(1);
+    stats.textContent = `${count.toLocaleString()} particles · ${fpsShown} fps · t=${phase}s / 9s loop`;
+  }
+}
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
