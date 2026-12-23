@@ -16,20 +16,21 @@
   #stage{position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none; cursor:crosshair}
   .hud{position:fixed; z-index:3; pointer-events:none; text-shadow:0 1px 12px rgba(0,0,0,.8)}
   #title{top:max(20px,env(safe-area-inset-top)); left:24px; max-width:min(50vw,520px)}
-  #title h1{font-size:clamp(20px,3.4vw,38px); font-weight:650; letter-spacing:-.02em; line-height:1.05}
-  #title p{margin-top:6px; font-size:clamp(13px,1.6vw,17px); color:var(--dim); letter-spacing:.14em; text-transform:uppercase}
+  #title h1{font-size:clamp(15px,2vw,23px); font-weight:650; letter-spacing:-.02em; line-height:1.05}
+  #title p{margin-top:4px; font-size:11px; color:var(--dim); letter-spacing:.14em; text-transform:uppercase}
   #badge{top:max(20px,env(safe-area-inset-top)); right:24px; text-align:right;
     font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace; font-size:11px; letter-spacing:.12em; color:var(--dim); line-height:1.7}
   #badge b{color:var(--ink); font-weight:600}
   #badge .dot{display:inline-block; width:7px; height:7px; border-radius:50%;
     background:linear-gradient(135deg,var(--teal),var(--violet)); margin-right:6px; vertical-align:1px}
-  #hint{left:24px; bottom:92px; font-size:12px; color:var(--dim); letter-spacing:.06em}
+  #hint{display:none; left:24px; bottom:92px; font-size:12px; color:var(--dim); letter-spacing:.06em}
   #bar{position:fixed; z-index:4; left:50%; transform:translateX(-50%);
     bottom:max(18px,env(safe-area-inset-bottom));
-    display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:center;
+    display:flex; align-items:center; gap:8px; flex-wrap:nowrap; justify-content:center; width:max-content;
     padding:8px; border:1px solid var(--line); border-radius:999px;
     background:rgba(6,8,24,.55); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
-    max-width:calc(100vw - 24px)}
+    max-width:calc(100vw - 24px); opacity:.42; transition:opacity .25s}
+  #bar:hover{opacity:1}
   #bar button{appearance:none; border:1px solid transparent; background:transparent; color:var(--ink);
     font:inherit; font-size:13px; letter-spacing:.04em; padding:8px 14px; border-radius:999px; cursor:pointer}
   #bar button:hover{border-color:var(--line); background:rgba(140,160,255,.10)}
@@ -41,7 +42,9 @@
   #fallback{position:fixed; inset:0; z-index:5; display:none; place-items:center; padding:24px; text-align:center;
     background:radial-gradient(60% 50% at 50% 40%,#101736,#02030a); color:var(--ink); line-height:1.6}
   @media (max-width:980px){ #badge{display:none} }
-  @media (max-width:640px){ #hint{display:none} #badge{display:none} #title{left:18px} }
+  @media (max-width:640px){ #hint{display:none} #badge{display:none} #title{left:18px}
+    #bar{flex-wrap:nowrap; gap:2px; padding:6px} #bar button{padding:6px 8px; font-size:12px}
+    #bar input[type=range]{width:62px} #bar label{gap:5px; padding:0 2px} }
 </style>
 </head>
 <body>
@@ -107,30 +110,44 @@ float smin(float a,float b,float k){
   float h=clamp(.5+.5*(b-a)/k,0.,1.);
   return mix(b,a,h)-k*h*(1.-h);
 }
-/* Levitating figure in profile, matching the Rust emitters. */
+/* Levitating figure in profile: a hand-drawn polygon, not capsules.
+   Coordinates match the Rust emitters. */
+float sdBody(vec2 p){
+  vec2 pts[33] = vec2[33](
+    vec2(.04,.605), vec2(.12,.555), vec2(.16,.49), vec2(.125,.455),
+    vec2(.12,.42), vec2(.075,.365), vec2(.09,.30), vec2(.125,.235),
+    vec2(.075,.14), vec2(.055,.05), vec2(.075,-.04), vec2(.10,-.20),
+    vec2(.085,-.36), vec2(.045,-.54), vec2(.035,-.645), vec2(.10,-.705),
+    vec2(.015,-.675), vec2(-.015,-.56), vec2(-.035,-.38), vec2(-.075,-.22),
+    vec2(-.165,-.27), vec2(-.135,-.155), vec2(-.155,-.12), vec2(-.105,.02), vec2(-.085,.13),
+    vec2(-.105,.25), vec2(-.085,.36), vec2(-.15,.34), vec2(-.20,.18),
+    vec2(-.19,.02), vec2(-.155,-.085), vec2(-.11,.06), vec2(-.10,.28));
+  float d = dot(p-pts[0], p-pts[0]);
+  float sign = 1.;
+  for (int i=0, j=32; i<33; j=i, i++){
+    vec2 e = pts[j]-pts[i];
+    vec2 w = p-pts[i];
+    vec2 b = w - e*clamp(dot(w,e)/dot(e,e),0.,1.);
+    d = min(d, dot(b,b));
+    bvec3 cond = bvec3(p.y>=pts[i].y, p.y<pts[j].y, e.x*w.y>e.y*w.x);
+    if (all(cond) || all(not(cond))) sign = -sign;
+  }
+  return sign*sqrt(d);
+}
 float figure(vec2 p){
-  p = (p - vec2(0.,-.08)) / .78;
-  p.y -= uAsc;
-  float d = length((p-vec2(.055,.355))*vec2(1.,.92)) - .064;              // head
-  d = smin(d, capsule(p, vec2(.01,.36), vec2(-.13,.16), .044), .05);     // hair fall
-  d = smin(d, capsule(p, vec2(.03,.28), vec2(-.015,.03), .066), .06);     // torso
-  d = smin(d, capsule(p, vec2(-.015,.06), vec2(-.03,-.10), .082), .06);   // hips / dress
-  d = smin(d, capsule(p, vec2(0.,-.04), vec2(.105,-.235), .044), .045);   // front thigh
-  d = smin(d, capsule(p, vec2(.105,-.235), vec2(.045,-.475), .037), .04); // front shin
-  d = smin(d, capsule(p, vec2(.045,-.475), vec2(.10,-.505), .026), .03);  // front foot
-  d = smin(d, capsule(p, vec2(-.04,-.04), vec2(-.105,-.25), .043), .045);  // back thigh
-  d = smin(d, capsule(p, vec2(-.105,-.25), vec2(-.025,-.525), .035), .04);// back shin
-  d = smin(d, capsule(p, vec2(-.025,-.525), vec2(.025,-.555), .024), .03);// back foot
-  d = smin(d, capsule(p, vec2(.02,.225), vec2(.155,.085), .036), .04);    // front arm
-  d = smin(d, capsule(p, vec2(.155,.085), vec2(.115,-.075), .028), .035); // front forearm
-  d = smin(d, capsule(p, vec2(-.02,.225), vec2(-.155,.07), .034), .04);   // back arm
-  d = smin(d, capsule(p, vec2(-.155,.07), vec2(-.20,-.095), .027), .035); // back forearm
-  return d;
+  vec2 q = (p - vec2(-.07,-.16)) / .60;
+  q.y -= uAsc;
+  float ca = cos(.28), sa = sin(.28);
+  q = mat2(ca,-sa,sa,ca) * q;
+  float d = sdBody(q);
+  d = min(d, capsule(q, vec2(-.02,.31), vec2(-.19,.06), .013)); // trailing arm
+  d = min(d, capsule(q, vec2(-.01,-.08), vec2(-.045,-.60), .026));// far leg
+  return d * .60;
 }
 float bar(vec2 p, vec2 c, float slant){
   vec2 q = p - c;
-  q.x -= slant * q.y * 1.5;
-  vec2 d = abs(q) - vec2(.070,.018);
+  q.x -= slant * q.y * .70;
+  vec2 d = abs(q) - vec2(.075,.015);
   return length(max(d,0.)) + min(max(d.x,d.y),0.);
 }
 void main(){
@@ -140,7 +157,7 @@ void main(){
 
   /* night sky */
   vec3 col = mix(vec3(.004,.006,.022), vec3(.012,.016,.045), smoothstep(-1.,1.,v.y));
-  col += glowCol * .10 * exp(-length(p-vec2(.10,.55))*1.35);            // plume ambience
+  col += glowCol * .045 * exp(-length(p-vec2(.10,.55))*1.35);            // plume ambience
   col += glowCol * .05 * exp(-length(p-uMouse)*2.2);                    // cursor halo
 
   /* sparse stars, brighter away from the plume */
@@ -151,24 +168,25 @@ void main(){
   /* horizon mist and ground */
   float horizon = -.58;
   float mist = exp(-abs(p.y-horizon)*7.5) * (.55+.45*noise(vec2(p.x*2.2+uTime*.05, p.y*9.)));
-  col += vec3(.42,.48,.62) * mist * .16;
+  col += vec3(.42,.48,.62) * mist * .10;
   col = mix(col, vec3(.002,.003,.010), smoothstep(horizon,horizon-.35,p.y)*.85);
   col += glowCol * exp(-abs(p.y-horizon)*16.) * exp(-abs(p.x)*1.6) * .10; // light spill
 
   /* silhouette, eroding as it dissolves, rim-lit by the plume */
   float d = figure(p);
-  float erode = (noise(p*26.+uTime*.35)-.5) * .055 * uDissolve;
+  float erode = (noise(p*30.+uTime*.35)-.5) * .038 * uDissolve;
   float body = smoothstep(.006,-.006, d+erode);
-  float rim = smoothstep(.028,.0,abs(d)) * (0.35+0.65*uDissolve);
-  col = mix(col, vec3(.001,.001,.006), body*(1.-.93*uDissolve));
-  col += glowCol * rim * .42 * (1.-body*.55);
-  col += vec3(1.) * exp(-length(p-vec2(.04,.20+uAsc*.78))*6.5) * (.10+.30*uDissolve); // head core
+  float rim = smoothstep(.016,.0,abs(d)) * (0.35+0.65*uDissolve);
+  col = mix(col, vec3(.022,.030,.072)+glowCol*.05*smoothstep(-.6,.25,p.y), body*(1.-.88*uDissolve));
+  col += glowCol * rim * .46 * (1.-body*.55);
+  col += vec3(.88,.86,1.) * body * uDissolve * uPalette * .20 * exp(-length(p-vec2(-.11,.10))*1.9); // lavender core at full dissolve
+  col += vec3(1.) * exp(-length(p-vec2(-.145,.145+uAsc*.60))*7.5) * (.06+.22*uDissolve); // head core
 
   /* Solana mark: three slanted bars, teal to violet */
-  float m = min(bar(p,vec2(0.,-.675),1.), min(bar(p,vec2(0.,-.728),-1.), bar(p,vec2(0.,-.781),1.)));
-  vec3 mark = mix(vec3(.078,.945,.584), vec3(.60,.27,1.), clamp((p.x+.10)*2.6+(p.y+.85)*1.6,0.,1.));
+  float m = min(bar(p,vec2(0.,-.738),1.), min(bar(p,vec2(0.,-.780),-1.), bar(p,vec2(0.,-.822),1.)));
+  vec3 mark = mix(vec3(.078,.945,.584), vec3(.60,.27,1.), clamp(p.x*2.4+(p.y+.82)*3.2+.38,0.,1.));
   col = mix(col, mark, smoothstep(.004,-.004,m));
-  col += mark * exp(-abs(m)*55.) * .22;
+  col += mark * exp(-abs(m)*70.) * .08;
 
   /* vignette + grain */
   col *= 1. - .38*pow(length(v*vec2(.72,1.)),2.4);
@@ -244,7 +262,7 @@ gl.bindVertexArray(null);
 const { instance } = await WebAssembly.instantiateStreaming(fetch('pkg/ascension.wasm'), {});
 const sim = instance.exports;
 const mobile = matchMedia('(pointer:coarse)').matches || innerWidth < 700;
-let count = mobile ? 30000 : 55000;
+let count = mobile ? 40000 : 80000;
 sim.init(count);
 
 const countInput = document.getElementById('count');

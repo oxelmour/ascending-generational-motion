@@ -86,7 +86,7 @@ pub extern "C" fn init(count: usize) {
                 along: rng.next(),
                 spread_x: rng.gauss(),
                 spread_y: rng.gauss(),
-                size: 1.0 + rng.next().powf(2.2) * 3.6,
+                size: 0.5 + rng.next().powf(2.6) * 2.1,
                 hue: rng.next(),
                 twinkle: 2.0 + rng.next() * 9.0,
             });
@@ -162,25 +162,26 @@ fn emitter_pos(seed: &Seed, asc: f32) -> (f32, f32) {
     let a = seed.along;
     let (x, y) = match seed.emitter as i32 {
         // Head and hair mass.
-        0 => (0.05 + seed.spread_x * 0.055, 0.35 + asc + seed.spread_y * 0.07),
+        0 => (0.02 + seed.spread_x * 0.06, 0.50 + asc + seed.spread_y * 0.08),
         // Torso, neck to hips.
-        1 => (0.03 - 0.05 * a + seed.spread_x * 0.05, 0.27 - 0.27 * a + asc),
+        1 => (0.01 - 0.02 * a + seed.spread_x * 0.045, 0.34 - 0.38 * a + asc),
         // Legs, hips to pointed feet, slight bend.
         2 => (
-            -0.02 + (a * 2.6).sin() * 0.07 + seed.spread_x * 0.035,
-            -0.02 - 0.50 * a + asc,
+            0.03 + (a * 2.2).sin() * 0.035 + seed.spread_x * 0.03,
+            -0.02 - 0.62 * a + asc,
         ),
         // Arms and trailing hair.
         _ => (
             if a < 0.5 {
-                0.02 + 0.28 * a
+                0.03 + 0.42 * a
             } else {
-                -0.02 - 0.36 * (a - 0.5)
+                -0.02 - 0.41 * (a - 0.5)
             } + seed.spread_x * 0.03,
-            0.22 - 0.30 * a + asc,
+            0.33 - 0.55 * a + asc,
         ),
     };
-    (x * 0.78, -0.08 + y * 0.78)
+    let (ca, sa) = (0.28f32.cos(), 0.28f32.sin());
+    (-0.07 + (x * ca - y * sa) * 0.60, -0.16 + (x * sa + y * ca) * 0.60)
 }
 
 /// Simulate one frame. `burst_age` is seconds since a click burst,
@@ -213,17 +214,17 @@ pub extern "C" fn frame(
         + (time * 0.7).sin() * 0.012;
     // Plume direction: diagonal burst first, twisting column later.
     let diag = 1.0 - track(t9, &[(0.0, 0.0), (3.0, 1.0), (7.5, 1.0), (9.0, 0.0)]);
-    let dir_x = 0.18 + 0.62 * diag;
+    let dir_x = 0.16 + 0.56 * diag;
     let dir_y = 1.0;
     let dir_len = (dir_x * dir_x + dir_y * dir_y).sqrt();
     let (dir_x, dir_y) = (dir_x / dir_len, dir_y / dir_len);
     let (perp_x, perp_y) = (-dir_y, dir_x);
 
     // Solana-adjacent palettes.
-    let blue_deep = [0.05, 0.28, 1.00];
-    let blue_cyan = [0.16, 0.85, 1.00];
-    let violet = [0.55, 0.16, 1.00];
-    let magenta = [1.00, 0.24, 0.92];
+    let blue_deep = [0.04, 0.22, 1.00];
+    let blue_cyan = [0.16, 0.58, 1.00];
+    let violet = [0.42, 0.10, 0.95];
+    let magenta = [0.88, 0.18, 0.95];
 
     let burst = if burst_age < 2.0 {
         (-burst_age * 2.4).exp()
@@ -242,17 +243,19 @@ pub extern "C" fn frame(
             let (sx, sy) = emitter_pos(&seed, asc);
 
             // Travel along the plume, easing out, widening as it rises.
-            let travel = age.powf(1.30) * (1.02 + 0.28 * diag);
-            let width = 0.020 + age * (0.30 + 0.26 * diag);
+            let travel = age.powf(1.22) * (1.20 + 0.35 * diag);
+            let width = (0.012 + age * (0.21 + 0.18 * diag)) * (1.0 - 0.32 * age * age);
             // Twist around the column axis, stronger once dissolved.
             let twist = (age * (5.0 + 4.0 * dissolve) + seed.phase * TAU + time * 0.55).sin();
-            let swirl = twist * width * (0.35 + 0.65 * dissolve);
+            let swirl = twist * width * (0.18 + 0.75 * dissolve);
             // Curl-ish drift so the plume breathes instead of sliding.
-            let curl_x = (sy * 3.1 + time * 0.6 + seed.phase * TAU).sin() * 0.045 * age;
+            let curl_x = (sy * 3.1 + time * 0.6 + seed.phase * TAU).sin() * 0.045 * age
+                + (age * 3.4 - time * 0.9).sin() * 0.055 * age * dissolve;
             let curl_y = (sx * 2.7 - time * 0.45).cos() * 0.030 * age;
 
-            let mut x = sx + dir_x * travel + perp_x * (seed.spread_x * width + swirl) + curl_x;
-            let mut y = sy + dir_y * travel + perp_y * (seed.spread_x * width + swirl)
+            let spread = seed.spread_x.signum() * seed.spread_x.abs().powf(1.45);
+            let mut x = sx + dir_x * travel + perp_x * (spread * width + swirl) + curl_x;
+            let mut y = sy + dir_y * travel + perp_y * (spread * width + swirl)
                 + seed.spread_y * width * 0.55
                 + curl_y;
 
@@ -267,8 +270,8 @@ pub extern "C" fn frame(
             }
             // Click burst radiates from the head.
             if burst > 0.001 {
-                let dx = x - 0.05;
-                let dy = y - (0.19 + asc * 0.78);
+                let dx = x + 0.145;
+                let dy = y - (0.145 + asc * 0.60);
                 let d = (dx * dx + dy * dy).sqrt().max(0.05);
                 let push = burst * 0.22 * age;
                 x += dx / d * push;
@@ -295,14 +298,14 @@ pub extern "C" fn frame(
                 dissolve * dissolve
             };
             let fade_in = smoothstep(0.0, 0.06, age);
-            let fade_out = (1.0 - age).powf(1.45);
+            let fade_out = (1.0 - age).powf(0.85);
             let twinkle = 0.72 + 0.28 * (time * seed.twinkle + seed.phase * TAU).sin();
-            let alpha = fade_in * fade_out * twinkle * emitter_gate * 1.20;
+            let alpha = fade_in * fade_out * twinkle * emitter_gate * 1.55;
 
             let o = i * STRIDE;
             BUFFER[o] = x;
             BUFFER[o + 1] = y;
-            BUFFER[o + 2] = seed.size * (0.65 + age * 1.7);
+            BUFFER[o + 2] = seed.size * (0.80 + age * 1.05);
             BUFFER[o + 3] = rgb[0];
             BUFFER[o + 4] = rgb[1];
             BUFFER[o + 5] = rgb[2];
